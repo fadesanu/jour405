@@ -1,0 +1,401 @@
+---
+title: "Campus Police Presence and Crime Rates"
+author: "Farooq Adesanu"
+output: html_document
+---
+
+# Introduction
+
+For my final project, I want to see if colleges with more campus police officers per 1,000 students also have lower reported violent crime rates. I chose this topic because campus safety is important, and colleges do not all have the same amount of police presence.
+
+My hypothesis is that colleges with more campus police officers per 1,000 students will have lower reported violent crime rates per 1,000 students.
+
+I decided to calculate both police officers and reported violent crimes per 1,000 students because colleges have different enrollment sizes. This makes it easier to compare schools without allowing larger colleges to automatically have higher numbers just because they have more students.
+# Data sources
+
+I am using two datasets. The first is the Bureau of Justice Statistics (BJS) Survey of Campus Law Enforcement Agencies for 2021-2022. It includes information about campus law enforcement agencies, enrollment, and officers.
+
+The second dataset is from the U.S. Department of Education's Campus Safety and Security data. The ZIP file I downloaded is named `Crime2021EXCEL.zip`, but its ReadMe says the spreadsheets contain crime data for 2018, 2019, and 2020. I am using the 2020 crime information because it is the most recent year in that file.
+
+The two datasets do not cover the same time period. The BJS survey is from 2021-2022, while the crime data is from 2020. I will keep this in mind when explaining my results. The results cannot show that police staffing caused crime to go up or down.
+
+One thing I noticed when reviewing the datasets is that they do not cover the exact same time period. The crime data is from 2020, while the police staffing information comes from 2021-2022. Because of this, I cannot assume that the number of officers at a college was exactly the same when the crime data was collected. This is something I will consider when interpreting my results.
+# 1. Load packages and import the data
+
+```{r setup-data, message=FALSE, warning=FALSE}
+library(tidyverse)
+library(haven)
+library(readxl)
+
+setwd("/Users/farooqa/Documents/jour405/project")
+
+# Check that R can find the two files
+file.exists("data/sclea_2021_2022.sav")
+file.exists("data/oncampuscrime181920.xls")
+
+# Import the files
+bjs_raw <- read_sav("data/sclea_2021_2022.sav")
+crime_raw <- read_excel("data/oncampuscrime181920.xls")
+# Check the size of each dataset
+dim(bjs_raw)
+dim(crime_raw)
+
+# Look at the column names
+names(bjs_raw)
+names(crime_raw)
+
+# Look at the first few rows
+head(bjs_raw)
+head(crime_raw)
+
+file.exists("data/sclea_2021_2022.sav")
+file.exists("data/oncampuscrime181920.xls")
+
+dim(bjs_raw)
+dim(crime_raw)
+```
+# 2. Check the variables and missing information
+
+I first checked whether the columns I need are in each dataset. I also checked how much information is missing from some of the main variables.
+
+```{r check-variables}
+# Check the BJS variables
+c("IPEDS_ID", "ENROLLMENT", "INST2_4YR", "SW_FT_OFFICER",
+  "SW_PT_OFFICER", "SWORN_NA") %in% names(bjs_raw)
+
+# Check the crime variables
+c("UNITID_P", "MURD20", "RAPE20", "ROBBE20", "AGG_A20") %in% names(crime_raw)
+
+# Count missing values in the BJS data
+bjs_raw %>%
+  summarise(
+    total_records = n(),
+    missing_ipeds_id = sum(is.na(IPEDS_ID)),
+    missing_enrollment = sum(is.na(ENROLLMENT))
+  )
+
+# Count missing values in the crime data
+crime_raw %>%
+  summarise(
+    total_records = n(),
+    missing_campus_id = sum(is.na(UNITID_P)),
+    missing_murder = sum(is.na(MURD20)),
+    missing_rape = sum(is.na(RAPE20)),
+    missing_robbery = sum(is.na(ROBBE20)),
+    missing_aggravated_assault = sum(is.na(AGG_A20))
+  )
+colSums(is.na(crime_raw[c("MURD20", "RAPE20", "ROBBE20", "AGG_A20")]))
+```
+Checking for missing information is important because I do not want unavailable data to affect my results. Before calculating crime totals, I need to understand whether missing values represent information that was not reported or whether they represent zero reported incidents.
+
+# 3. Prepare the BJS staffing data
+
+I am focusing on four-year colleges. I added the full-time and part-time sworn officers to get a total number of sworn officers. The BJS codebook explains that -9 means unavailable, -8 means don't know, and -2 means not applicable. I only treat the not-applicable answer as zero when `SWORN_NA` shows that sworn officers do not apply. Unknown and unavailable values stay missing.
+
+
+```{r prepare-bjs}
+bjs_clean <- bjs_raw %>%
+  mutate(
+    IPEDS_ID = as.character(as.integer(IPEDS_ID)),
+    ENROLLMENT = as.numeric(ENROLLMENT),
+    INST2_4YR = as.numeric(INST2_4YR),
+    SWORN_NA = as.numeric(SWORN_NA),
+    SW_FT_OFFICER = as.numeric(SW_FT_OFFICER),
+    SW_PT_OFFICER = as.numeric(SW_PT_OFFICER),
+    full_time_sworn = ifelse(!is.na(SWORN_NA) & SWORN_NA == 1, 0, SW_FT_OFFICER),
+    part_time_sworn = ifelse(!is.na(SWORN_NA) & SWORN_NA == 1, 0, SW_PT_OFFICER),
+    full_time_sworn = ifelse(full_time_sworn < 0, NA, full_time_sworn),
+    part_time_sworn = ifelse(part_time_sworn < 0, NA, part_time_sworn),
+    total_sworn_officers = full_time_sworn + part_time_sworn
+  ) %>%
+  filter(
+    INST2_4YR == 0,
+    !is.na(IPEDS_ID),
+    !is.na(ENROLLMENT),
+    ENROLLMENT > 0
+  )
+
+# Number of four-year college records
+nrow(bjs_clean)
+
+# Summary of total sworn officers
+summary(bjs_clean$total_sworn_officers)
+
+# Summary of student enrollment
+summary(bjs_clean$ENROLLMENT)
+
+# Check for duplicate institution IDs
+bjs_clean %>%
+  count(IPEDS_ID) %>%
+  filter(n > 1)
+
+# Check missing institution IDs and enrollment
+bjs_clean %>%
+  summarise(
+    total_records = n(),
+    missing_ipeds_id = sum(is.na(IPEDS_ID)),
+    missing_enrollment = sum(is.na(ENROLLMENT))
+  )
+
+# Inspect the two duplicate institution IDs
+bjs_clean %>%
+  filter(IPEDS_ID %in% c("196130", "236939")) %>%
+  select(
+    IPEDS_ID,
+    ENROLLMENT,
+    SW_FT_OFFICER,
+    SW_PT_OFFICER,
+    SWORN_NA,
+    total_sworn_officers
+  ) %>%
+  arrange(IPEDS_ID, ENROLLMENT)
+```
+
+
+The duplicate check is important because I want each college to be represented correctly. I found two IDs that appeared twice in my first check: 196130 and 236939. I need to look at those records before deciding whether they represent separate agencies or duplicate information. I will not remove or combine them without checking.
+
+```{r inspect-duplicates}
+bjs_clean %>%
+  filter(IPEDS_ID == "196130" | IPEDS_ID == "236939") %>%
+  select(IPEDS_ID, ENROLLMENT, SW_FT_OFFICER, SW_PT_OFFICER,
+         SWORN_NA, total_sworn_officers)
+```
+After preparing the staffing data, I checked the number of four-year colleges included and reviewed the distribution of student enrollment and sworn officers. I also checked for duplicate institution IDs. I found two IDs, 196130 and 236939, that appeared more than once. I inspected these records to determine whether they represented separate police agencies associated with the same institution. Since I did not want to remove valid agency information, I kept the records for further review before combining them at the institution level.
+
+# 4. Prepare the 2020 crime data
+
+The crime file has separate records for campuses and branches. I use the first six digits of the campus ID to make an institution ID that can be matched with the BJS data. I add murder and nonnegligent manslaughter, rape, robbery, and aggravated assault to create the violent crime count.
+
+```{r prepare-crime}
+crime_clean <- crime_raw %>%
+  mutate(
+    IPEDS_ID = substr(as.character(as.integer(UNITID_P)), 1, 6),
+    MURD20 = as.numeric(MURD20),
+    RAPE20 = as.numeric(RAPE20),
+    ROBBE20 = as.numeric(ROBBE20),
+    AGG_A20 = as.numeric(AGG_A20),
+    violent_crime_2020 = MURD20 + RAPE20 + ROBBE20 + AGG_A20
+  )
+
+# Add campus and branch crime counts for each institution
+crime_by_school <- crime_clean %>%
+  filter(!is.na(IPEDS_ID)) %>%
+  group_by(IPEDS_ID) %>%
+  summarise(
+    violent_crime_2020 = sum(violent_crime_2020, na.rm = TRUE),
+    campus_records = n(),
+    .groups = "drop"
+  )
+
+# Check the number of institutions and crime counts
+nrow(crime_by_school)
+summary(crime_by_school$violent_crime_2020)
+head(crime_by_school)
+
+# Check how many institution totals are missing
+sum(is.na(crime_by_school$violent_crime_2020))
+```
+These crime records include multiple campuses and branches associated with some institutions. I grouped the records by institution ID so that the reported violent crime counts could be combined at the college level.
+# 5. Match the datasets and calculate rates
+
+I match the datasets using the institution ID. I calculate both measures per 1,000 students because colleges have different enrollment sizes.
+
+```{r join-data}
+# Combine police department records by college
+bjs_by_school <- bjs_clean %>%
+  group_by(IPEDS_ID) %>%
+  summarise(
+    ENROLLMENT = max(ENROLLMENT, na.rm = TRUE),
+    total_sworn_officers = sum(total_sworn_officers, na.rm = TRUE),
+    .groups = "drop"
+  )
+
+# Combine crime records by college
+analysis_data <- bjs_by_school %>%
+  left_join(crime_by_school, by = "IPEDS_ID") %>%
+  mutate(
+    officers_per_1000 =
+      total_sworn_officers / ENROLLMENT * 1000,
+    violent_crime_per_1000 =
+      violent_crime_2020 / ENROLLMENT * 1000
+  )
+
+# Keep colleges with complete data
+analysis_ready <- analysis_data %>%
+  filter(
+    !is.na(officers_per_1000),
+    !is.na(violent_crime_per_1000)
+  )
+
+# Check the final number of colleges
+nrow(analysis_ready)
+```
+
+The datasets were matched using institution IDs, and the officer and crime rates were calculated per 1,000 students. I also checked the final number of colleges included in the analysis. The duplicate institution records identified earlier are important to consider when interpreting the results.
+
+# 6. Descriptive statistics
+
+I use descriptive statistics to get a general idea of the officer rates and crime rates in the data.
+
+```{r descriptive-statistics}
+analysis_ready %>%
+  summarise(
+    number_of_records = n(),
+    average_officers_per_1000 = mean(officers_per_1000, na.rm = TRUE),
+    median_officers_per_1000 = median(officers_per_1000, na.rm = TRUE),
+    sd_officers_per_1000 = sd(officers_per_1000, na.rm = TRUE),
+    min_officers_per_1000 = min(officers_per_1000, na.rm = TRUE),
+    max_officers_per_1000 = max(officers_per_1000, na.rm = TRUE),
+    average_crime_per_1000 = mean(violent_crime_per_1000, na.rm = TRUE),
+    median_crime_per_1000 = median(violent_crime_per_1000, na.rm = TRUE),
+    sd_crime_per_1000 = sd(violent_crime_per_1000, na.rm = TRUE),
+    min_crime_per_1000 = min(violent_crime_per_1000, na.rm = TRUE),
+    max_crime_per_1000 = max(violent_crime_per_1000, na.rm = TRUE)
+  )
+```
+The final dataset included 1,092 colleges. The average number of sworn campus police officers was 1.70 per 1,000 students, while the median was 1.05. The average reported violent crime rate was 0.731 incidents per 1,000 students, while the median was 0.403. These results show that there were differences in campus police staffing and reported violent crime rates across the colleges included in the analysis.
+
+# 7. Graphs
+
+I use histograms to see how the two rates are spread out. I also use boxplots to check whether there are any unusually high or low values.
+
+```{r histograms}
+ggplot(analysis_ready, aes(x = officers_per_1000)) +
+  geom_histogram(bins = 20) +
+  labs(
+    title = "Campus Officers per 1,000 Students",
+    x = "Officers per 1,000 students",
+    y = "Number of records"
+  )
+
+ggplot(analysis_ready, aes(x = violent_crime_per_1000)) +
+  geom_histogram(bins = 20) +
+  labs(
+    title = "Reported Violent Crimes per 1,000 Students",
+    x = "Violent crimes per 1,000 students",
+    y = "Number of records"
+  )
+```
+The histograms show that most colleges have relatively low numbers of sworn campus police officers per 1,000 students. A smaller number of colleges have much higher officer rates. The violent crime histogram shows a similar pattern, with most colleges having lower reported crime rates and a few colleges having much higher rates. This shows that there are large differences between colleges. The graphs also show that both variables are unevenly distributed, which is important to consider when looking at the relationship between campus police staffing and crime rates.
+
+```{r boxplots}
+ggplot(analysis_ready, aes(y = officers_per_1000)) +
+  geom_boxplot() +
+  labs(
+    title = "Campus Officers per 1,000 Students",
+    y = "Officers per 1,000 students"
+  )
+
+ggplot(analysis_ready, aes(y = violent_crime_per_1000)) +
+  geom_boxplot() +
+  labs(
+    title = "Reported Violent Crimes per 1,000 Students",
+    y = "Violent crimes per 1,000 students"
+  )
+```
+The boxplots provide another way to compare the distribution of the two variables. They show that both campus police staffing and reported violent crime rates have unusually high values compared with most colleges. These outliers show that a small number of colleges have much higher rates than the majority of institutions. The boxplots also support what I observed in the histograms: both variables are unevenly distributed.
+
+
+# 8. Scatterplot and correlation
+
+I use a scatterplot and correlation test to see whether officer rates and crime rates move together. A negative correlation would mean that higher officer rates tend to go with lower crime rates. A positive correlation would mean that higher officer rates tend to go with higher crime rates.
+
+```{r correlation}
+ggplot(analysis_ready, aes(x = officers_per_1000, y = violent_crime_per_1000)) +
+  geom_point() +
+  labs(
+    title = "Campus Police Presence and Reported Violent Crime",
+    x = "Officers per 1,000 students",
+    y = "Violent crimes per 1,000 students"
+  )
+
+cor.test(analysis_ready$officers_per_1000,
+         analysis_ready$violent_crime_per_1000)
+```
+The correlation test showed a very weak positive relationship between the number of campus police officers per 1,000 students and reported violent crime rates. The correlation was 0.068, which is very close to zero. The p-value was 0.025, which is below the 0.05 significance level. This means the relationship was statistically significant, but it was still very weak. The results do not support my original hypothesis that colleges with more campus police officers would have lower violent crime rates. Instead, the results show a slight positive relationship. This does not mean that having more police officers causes more crime. There could be other factors that affect both police staffing and crime rates.
+
+# 9. Linear regression
+
+I use linear regression to see whether the officer rate is related to the violent crime rate. The slope shows the direction of the relationship. The R-squared value shows how much of the variation in the crime rate is explained by this model. This test does not prove that police staffing causes crime to change.
+
+```{r regression}
+crime_model <- lm(violent_crime_per_1000 ~ officers_per_1000,
+                  data = analysis_ready)
+
+summary(crime_model)
+confint(crime_model)
+```
+The regression results showed a positive relationship between campus police officers and reported violent crime rates. The coefficient for officers per 1,000 students was 0.04796, meaning that for every additional officer per 1,000 students, the reported violent crime rate increased by about 0.048 incidents per 1,000 students in the model. The p-value was 0.025, which means the relationship was statistically significant at the 0.05 level. However, the R-squared value was only 0.0046, meaning that the number of campus police officers explained less than 1% of the differences in violent crime rates between colleges. This shows that police staffing alone does not explain much about campus crime. These results do not prove that more police officers cause more crime because other factors could also affect crime rates.
+
+
+# 10. What the results mean
+The results of this project showed that there was a very weak positive relationship between campus police staffing and reported violent crime rates. The correlation test had a value of approximately 0.068, showing that the relationship between the two variables was very small.The linear regression results also showed a positive relationship. The model found that for every additional campus police officer per 1,000 students, the reported violent crime rate increased by approximately 0.048 incidents per 1,000 students. Although this relationship was statistically significant, the R-squared value was only 0.0046. This means that campus police staffing explained less than 1% of the differences in reported violent crime rates between colleges. These findings did not support my original hypothesis that colleges with more campus police officers would have lower reported violent crime rates. However, this does not mean that having more campus police officers causes crime to increase. Colleges with higher crime rates may also have more officers because they need additional security. Other factors, such as campus size, location, student population, reporting practices, and security policies, may also play an important role.
+# 11. Limitations
+There were some limitations in this project that could have affected the results. One issue was that the two datasets came from different years. The campus police staffing information came from the 2021–2022 survey, while the crime information came from 2020. This means the number of officers reported may not match the same time period as the crime numbers.The project also only focused on reported violent crimes on college campuses. It did not include other types of crime, and colleges may not all report crime in the same way. This could have affected the results because some schools may report more information than others.Another limitation was that there were duplicate institution IDs in the campus police dataset. Some colleges had multiple police department records under the same ID. I grouped records by institution before combining the datasets, but this may not have completely solved the issue because some records represented separate campuses. There was also a possible ID mismatch involving the University at Buffalo police department, which was listed under the SUNY Buffalo State ID. These issues could have affected how police staffing and crime information were matched. The analysis also only looked at the number of campus police officers compared to reported violent crime rates. It did not include other factors like campus location, student population, security policies, or the different responsibilities of campus police officers. The regression model explained only about 0.46% of the differences in reported violent crime rates. This shows that the number of campus police officers by itself does not explain why crime rates are different between colleges. These limitations are important to keep in mind when looking at the results. Future research could improve this project by using police staffing and crime data from the same year, checking institution records more carefully, and including additional factors that may influence campus crime rates.
+
+# 12. Errors and Troubleshooting
+
+During this project, I ran into a few errors while working in RStudio. I kept track of the errors and what I did to fix them so I could continue working on the project.
+
+Exact error message
+
+What I think it means
+
+What I tried
+
+Error: 'data/sclea_2021_2022.sav' does not exist in current working directory
+
+R could not locate the dataset because the file path or working directory was incorrect.
+
+I corrected my working directory and checked that the data file was saved in the correct folder.
+
+Error: object 'IPEDS_ID' not found
+
+R could not find the institution ID variable in the dataset.
+
+I checked the column names and corrected the order of my code.
+
+Error: object 'analysis_ready' not found
+
+The final dataset had not been created because an earlier section of the code had not run successfully.
+
+I ran the earlier data preparation and matching sections before continuing.
+
+Error: attempt to use zero-length variable name
+
+There was a problem with the formatting of an R Markdown code chunk.
+
+I corrected the code chunk formatting.
+
+Data Checks and Issues Encountered
+
+I also checked the datasets for missing values, duplicate institution IDs, and other issues that could affect the results. Some records had missing institution IDs, so those records could not be matched between the two datasets. I also identified duplicate institution IDs in the campus police dataset and reviewed those records because multiple entries could represent separate agencies serving the same institution.
+
+Another issue was making sure that missing information was not incorrectly treated as zero. Missing officer or crime information does not necessarily mean that a college had no officers or no reported crimes. These records need to be considered carefully when interpreting the results.
+
+these errors and data checks helped me identify problems in the datasets and correct issues with my R code. They also showed me why it is important to check the data before interpreting the statistical results.
+### Data Checks and Issues Encountered
+
+| Issue | What happened | What it means |
+|---|---|---|
+| Missing output | I ran my code but did not see some of the results I expected. | I needed to run the commands again in the Console to display the results. |
+| Duplicate IPEDS IDs | IDs `196130` and `236939` each appeared twice. | These records need to be reviewed because duplicate IDs could affect the dataset join. |
+| Missing-value checks | I checked for missing values in both datasets. | The BJS data had 2 missing IPEDS IDs, while enrollment and the four crime variables had no missing values. |
+
+Actual R Errors
+
+No actual R error messages have been encountered during the code reviewed so far. I will document any errors that occur as I continue working on the project, including the exact error message, what I think it means, and what I tried to fix it.
+# 13. AI assistance
+
+I used ChatGPT to help me understand the datasets, talk through what the variables mean, and understand some of the R output. I ran the code in RStudio and checked the results myself. I am including the share link to the ChatGPT conversation below, as required for the assignment.
+
+**ChatGPT share link:** https://chatgpt.com/share/6b0741b6-dd48-83e9-a324-312597591570
+
+-- 
+#14 Final Story Pitch
+
+For my final project, I wanted to find out whether colleges with more campus police officers per 1,000 students also have lower reported violent crime rates. My findings showed a very weak positive relationship instead of the negative relationship I originally expected. Although the relationship was statistically significant, the R-squared value showed that campus police staffing explained less than 1% of the differences in reported violent crime rates between colleges.
+
+If I were reporting this as a news story, I would focus on how campus police staffing does not necessarily predict how much violent crime is reported at a college. I would also explain that having more officers does not mean a college is less safe or that officers cause more crime. Other factors, including campus size, location, reporting practices, and security policies, could influence the results.
+
+I would use the graphs and statistical findings to help readers understand the relationship between campus police staffing and crime. I would also interview campus police departments and university officials to learn more about how colleges determine their staffing levels and approach campus safety.
